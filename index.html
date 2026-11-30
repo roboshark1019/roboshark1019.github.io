@@ -2397,7 +2397,7 @@ var SITE_BACKEND = {
       var r2=await sb.from("site_visits").select("visitor_id", {count:"exact", head:true}).eq("week_start", statsWeekStart());
       if(r2.error) throw r2.error;
       var adminOnline=null;
-      try{ var r3=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).eq("visitor_id","admin").gt("last_seen", cutoff); if(!r3.error&&typeof r3.count==="number") adminOnline=(r3.count>0); }catch(e){}
+      try{ var adminCutoff=new Date(Date.now()-2*60*1000).toISOString(); var r3=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).eq("visitor_id","admin").gt("last_seen", adminCutoff); if(!r3.error&&typeof r3.count==="number") adminOnline=(r3.count>0); }catch(e){}
       var online=(typeof r1.count==="number"?r1.count:null), week=(typeof r2.count==="number"?r2.count:null);
       if(online==null||week==null) throw new Error("site_presence stats unavailable (tables may not exist yet)");
       statsMissing=false;
@@ -2420,7 +2420,22 @@ var SITE_BACKEND = {
   statsHeartbeat().then(function(){ statsRefreshCounts(); }).catch(function(){ statsRefreshCounts(); });
   setInterval(function(){ statsHeartbeat(); }, 60000);
   setInterval(function(){ statsRefreshCounts(); }, 60000);
-  try{ document.addEventListener("visibilitychange", function(){ if(!document.hidden){ statsHeartbeat(); statsRefreshCounts(); } }); }catch(e){}
+  function statsMarkAdminOffline(){
+    if(!(useServer&&sb)) return;
+    try{ if(!isAdmin()) return; }catch(e){ return; }
+    try{
+      var old=new Date(Date.now()-60*60*1000).toISOString();
+      var p=sb.from("site_presence").upsert({visitor_id:"admin", last_seen:old}, {onConflict:"visitor_id"});
+      if(p&&p.catch) p.catch(function(){});
+    }catch(e){}
+  }
+  try{
+    document.addEventListener("visibilitychange", function(){
+      if(document.hidden){ statsMarkAdminOffline(); }
+      else { statsHeartbeat(); statsRefreshCounts(); }
+    });
+    window.addEventListener("pagehide", function(){ statsMarkAdminOffline(); });
+  }catch(e){}
 })();
 </script>
 
