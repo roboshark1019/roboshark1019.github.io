@@ -440,7 +440,6 @@
     </div>
     <div class="window-body dlg-pad has-space">
       <p style="font-size:13px">Made by <b><a href="https://forums.spacebattles.com/members/roboshark1019.603389/" target="_blank" rel="noopener">RoboShark1019</a></b> • Helped by <a href="https://forums.spacebattles.com/members/zsewqthewolf.615270/" target="_blank" rel="noopener">zsewqthewolf</a><br><a href="https://discord.gg/yEDpcWMYZF" target="_blank" rel="noopener">Join the Discord</a> • <a href="https://docs.google.com/document/d/1N7xUZOqg96BlMuVWa8R4fTJ5nD7dNAT-e_fwzD3ze4U" target="_blank" rel="noopener">Original Token Doc</a> • UI styled with <a href="https://khang-nd.github.io/7.css/" target="_blank" rel="noopener">7.css</a></p>
-      <p class="muted" id="aboutStats">Loading site stats…</p>
       <div class="controls-row"><button id="logBtn">Change Log</button></div>
     </div>
   </div>
@@ -2352,10 +2351,10 @@ var SITE_BACKEND = {
     var o=$("onlineEl"), w=$("weekEl"), t=$("statsEl"), ab=$("aboutStats");
     if(o) o.textContent=ot;
     if(w) w.textContent=wt;
-    if(t) t.title=statsMissing?"Site stats tables are not set up yet - the admin needs to run the setup SQL in Supabase (Admin > Stats).":("Online now: "+ot+" (active in the last 3 minutes)"+(note?" • "+note:"")+"\nVisited this week: "+wt+" unique visitors since Monday.");
+    if(t) t.title=statsMissing?"Site stats tables are not set up yet - the admin needs to run the setup SQL in Supabase (Admin > Stats).":("Online now: "+ot+" (active in the last minute)"+(note?" • "+note:"")+"\nVisited this week: "+wt+" unique visitors since Monday.");
     if(ab) ab.textContent=statsMissing?"Site stats are not set up yet - check back soon.":("● "+ot+" online now • "+wt+" visited this week (Mon–Sun).");
     try{ var so=$("statsOnline"), sw=$("statsWeek"); if(so) so.textContent=ot; if(sw) sw.textContent=wt; }catch(e){}
-    try{ var to2=$("topOnline"), tw2=$("topWeek"), tp2=$("topStats"); if(to2) to2.textContent=ot; if(tw2) tw2.textContent=wt; if(tp2) tp2.title=statsMissing?"Site stats are not set up yet.":("Online now: "+ot+" (active in the last 3 minutes)\nVisited this week: "+wt+" unique visitors since Monday."); }catch(e){}
+    try{ var to2=$("topOnline"), tw2=$("topWeek"), tp2=$("topStats"); if(to2) to2.textContent=ot; if(tw2) tw2.textContent=wt; if(tp2) tp2.title=statsMissing?"Site stats are not set up yet.":("Online now: "+ot+" (active in the last minute)\nVisited this week: "+wt+" unique visitors since Monday."); }catch(e){}
     try{ var adSt=$("adminState"), adDot=$("adminDot"), adPill=$("adminStatsPill");
       if(adSt) adSt.textContent=(admin===true?"Admin is online":(admin===false?"Admin is offline":"…"));
       if(adDot) adDot.style.color=(admin===true?"#1a9e4b":(admin===false?"#c0392b":"#888"));
@@ -2391,13 +2390,13 @@ var SITE_BACKEND = {
       return;
     }
     try{
-      var cutoff=new Date(Date.now()-3*60*1000).toISOString();
+      var cutoff=new Date(Date.now()-75000).toISOString();
       var r1=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).neq("visitor_id","admin").gt("last_seen", cutoff);
       if(r1.error) throw r1.error;
       var r2=await sb.from("site_visits").select("visitor_id", {count:"exact", head:true}).eq("week_start", statsWeekStart());
       if(r2.error) throw r2.error;
       var adminOnline=null;
-      try{ var adminCutoff=new Date(Date.now()-2*60*1000).toISOString(); var r3=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).eq("visitor_id","admin").gt("last_seen", adminCutoff); if(!r3.error&&typeof r3.count==="number") adminOnline=(r3.count>0); }catch(e){}
+      try{ var adminCutoff=new Date(Date.now()-90000).toISOString(); var r3=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).eq("visitor_id","admin").gt("last_seen", adminCutoff); if(!r3.error&&typeof r3.count==="number") adminOnline=(r3.count>0); }catch(e){}
       var online=(typeof r1.count==="number"?r1.count:null), week=(typeof r2.count==="number"?r2.count:null);
       if(online==null||week==null) throw new Error("site_presence stats unavailable (tables may not exist yet)");
       statsMissing=false;
@@ -2418,8 +2417,17 @@ var SITE_BACKEND = {
   }
   (function(){ var c=statsCache(); if(c) statsPaint(c.online, c.week, "cached"); })();
   statsHeartbeat().then(function(){ statsRefreshCounts(); }).catch(function(){ statsRefreshCounts(); });
-  setInterval(function(){ statsHeartbeat(); }, 60000);
-  setInterval(function(){ statsRefreshCounts(); }, 60000);
+  setInterval(function(){ statsHeartbeat(); }, 30000);
+  setInterval(function(){ statsRefreshCounts(); }, 30000);
+  function statsMarkSelfOffline(){
+    if(!(useServer&&sb)) return;
+    try{
+      var old=new Date(Date.now()-60*60*1000).toISOString();
+      var p=sb.from("site_presence").upsert({visitor_id:statsVisitorId(), last_seen:old}, {onConflict:"visitor_id"});
+      if(p&&p.catch) p.catch(function(){});
+    }catch(e){}
+    try{ statsMarkAdminOffline(); }catch(e){}
+  }
   function statsMarkAdminOffline(){
     if(!(useServer&&sb)) return;
     try{ if(!isAdmin()) return; }catch(e){ return; }
@@ -2434,7 +2442,7 @@ var SITE_BACKEND = {
       if(document.hidden){ statsMarkAdminOffline(); }
       else { statsHeartbeat(); statsRefreshCounts(); }
     });
-    window.addEventListener("pagehide", function(){ statsMarkAdminOffline(); });
+    window.addEventListener("pagehide", function(){ statsMarkSelfOffline(); });
   }catch(e){}
 })();
 </script>
