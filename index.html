@@ -254,6 +254,7 @@
   #tray button{color:#0a2233}
   #tray{display:flex;align-items:center;gap:8px;font-size:12px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.8);padding:0 4px}
   #clockEl{color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.8);font-size:12px;min-width:70px;text-align:right;font-variant-numeric:tabular-nums}
+  #statsEl{color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.8);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:default}
   #ytAudio{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none;border:0}
   #tray a{color:#cfe9f7;font-size:11px;text-decoration:none;border:1px solid rgba(255,255,255,.3);padding:1px 6px;background:rgba(0,0,0,.25)}
   #darkBtn,#jarBtn{font-size:12px;padding:3px 10px}
@@ -269,6 +270,7 @@
     #tray{gap:4px}
     #musicCtl button{padding:3px 7px}
     #clockEl{min-width:0}
+    #statsEl .wk{display:none}
   }
 
   :root{--w7-el-bdr:0}
@@ -314,7 +316,7 @@
           </li>
         </ul>
       </div>
-      <p style="margin:6px 0"><span class="count-pill"><b id="totalEl">…</b>&nbsp;tokens loaded</span></p>
+      <p style="margin:6px 0"><span class="count-pill"><b id="totalEl">…</b>&nbsp;tokens loaded</span> <span class="count-pill" id="topStats" title="Site stats loading…"><span style="color:#1a9e4b">●</span><b id="topOnline">…</b>&nbsp;online now •&nbsp;<b id="topWeek">…</b>&nbsp;visited this week</span> <span class="count-pill" id="adminStatsPill" title="Checking if the admin is online…"><span id="adminDot" style="color:#888">●</span>&nbsp;<span id="adminState">…</span></span></p>
     </div>
   </div>
 
@@ -438,6 +440,7 @@
     </div>
     <div class="window-body dlg-pad has-space">
       <p style="font-size:13px">Made by <b><a href="https://forums.spacebattles.com/members/roboshark1019.603389/" target="_blank" rel="noopener">RoboShark1019</a></b> • Helped by <a href="https://forums.spacebattles.com/members/zsewqthewolf.615270/" target="_blank" rel="noopener">zsewqthewolf</a><br><a href="https://discord.gg/yEDpcWMYZF" target="_blank" rel="noopener">Join the Discord</a> • <a href="https://docs.google.com/document/d/1N7xUZOqg96BlMuVWa8R4fTJ5nD7dNAT-e_fwzD3ze4U" target="_blank" rel="noopener">Original Token Doc</a> • UI styled with <a href="https://khang-nd.github.io/7.css/" target="_blank" rel="noopener">7.css</a></p>
+      <p class="muted" id="aboutStats">Loading site stats…</p>
       <div class="controls-row"><button id="logBtn">Change Log</button></div>
     </div>
   </div>
@@ -509,6 +512,7 @@
     <a id="ccBadge" href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>
     <button id="jarBtn" title="Open Cookie Jar">Cookie Jar</button>
     <button id="darkBtn">Night Mode</button>
+    <span id="statsEl" title="Site stats loading…"><span style="color:#7dff8a">●</span> <b id="onlineEl">…</b> online<span class="wk"> · <b id="weekEl">…</b> this week</span></span>
     <span id="clockEl">--:--</span>
   </div>
 </div>
@@ -2303,7 +2307,7 @@ var SITE_BACKEND = {
           try{ await sb.auth.signOut(); }catch(e){}
           sbUser=null; refreshAdminBtn(0);
           adminLoginMsg.textContent="That account is not an admin.";
-        } else { closeLogin(); openPanel(); }
+        } else { closeLogin(); openPanel(); try{ statsHeartbeat(); statsRefreshCounts(); }catch(e){} }
       }
     }catch(e){ adminLoginMsg.textContent="Login failed: "+(e&&e.message?e.message:e); }
     btn.disabled=false; btn.textContent="Log in";
@@ -2321,6 +2325,102 @@ var SITE_BACKEND = {
   });
   renderLog(DEFAULT_LOG);
   loadLog().then(function(rows){ renderLog(rows && rows.length?rows:DEFAULT_LOG); });
+  // ---- Site stats: online now + visited this week (Supabase-backed) ----
+  var LS_VISITOR="tr_visitor_id_v1", LS_STATS_CACHE="tr_stats_cache_v1";
+  var STATS_SQL="create table if not exists public.site_presence (\n  visitor_id text primary key,\n  last_seen timestamptz not null default now()\n);\nalter table public.site_presence enable row level security;\ndrop policy if exists \"site_presence public read\" on public.site_presence;\ncreate policy \"site_presence public read\" on public.site_presence for select using (true);\ndrop policy if exists \"site_presence public write\" on public.site_presence;\ncreate policy \"site_presence public write\" on public.site_presence for insert with check (true);\ndrop policy if exists \"site_presence public heartbeat\" on public.site_presence;\ncreate policy \"site_presence public heartbeat\" on public.site_presence for update using (true) with check (true);\ndrop policy if exists \"site_presence stale cleanup\" on public.site_presence;\ncreate policy \"site_presence stale cleanup\" on public.site_presence for delete using (last_seen < now() - interval '1 day');\ncreate table if not exists public.site_visits (\n  visitor_id text not null,\n  week_start date not null,\n  visited_at timestamptz not null default now(),\n  primary key (visitor_id, week_start)\n);\nalter table public.site_visits enable row level security;\ndrop policy if exists \"site_visits public read\" on public.site_visits;\ncreate policy \"site_visits public read\" on public.site_visits for select using (true);\ndrop policy if exists \"site_visits public write\" on public.site_visits;\ncreate policy \"site_visits public write\" on public.site_visits for insert with check (true);\ndrop policy if exists \"site_visits public revisit\" on public.site_visits;\ncreate policy \"site_visits public revisit\" on public.site_visits for update using (true) with check (true);";
+  var statsMissing=false;
+  function statsVisitorId(){
+    try{
+      var v=null;
+      try{ v=localStorage.getItem(LS_VISITOR); }catch(e){}
+      if(!v){ v="v_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,10); try{ localStorage.setItem(LS_VISITOR, v); }catch(e){} }
+      return v;
+    }catch(e){ return "v_anon_"+Math.random().toString(36).slice(2,10); }
+  }
+  function statsWeekStart(){
+    var d=new Date();
+    var t=new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    var dow=(t.getDay()+6)%7;
+    t.setDate(t.getDate()-dow);
+    var m=t.getMonth()+1, day=t.getDate();
+    return t.getFullYear()+"-"+(m<10?"0"+m:m)+"-"+(day<10?"0"+day:day);
+  }
+  function statsCache(){ try{ var a=JSON.parse(localStorage.getItem(LS_STATS_CACHE)||"null"); return (a&&typeof a.online==="number"&&typeof a.week==="number")?a:null; }catch(e){ return null; } }
+  function statsSaveCache(o){ try{ localStorage.setItem(LS_STATS_CACHE, JSON.stringify(o)); }catch(e){} }
+  function statsPaint(online, week, admin, note){
+    var ot=(online==null?"…":Number(online).toLocaleString()), wt=(week==null?"…":Number(week).toLocaleString());
+    var o=$("onlineEl"), w=$("weekEl"), t=$("statsEl"), ab=$("aboutStats");
+    if(o) o.textContent=ot;
+    if(w) w.textContent=wt;
+    if(t) t.title=statsMissing?"Site stats tables are not set up yet - the admin needs to run the setup SQL in Supabase (Admin > Stats).":("Online now: "+ot+" (active in the last 3 minutes)"+(note?" • "+note:"")+"\nVisited this week: "+wt+" unique visitors since Monday.");
+    if(ab) ab.textContent=statsMissing?"Site stats are not set up yet - check back soon.":("● "+ot+" online now • "+wt+" visited this week (Mon–Sun).");
+    try{ var so=$("statsOnline"), sw=$("statsWeek"); if(so) so.textContent=ot; if(sw) sw.textContent=wt; }catch(e){}
+    try{ var to2=$("topOnline"), tw2=$("topWeek"), tp2=$("topStats"); if(to2) to2.textContent=ot; if(tw2) tw2.textContent=wt; if(tp2) tp2.title=statsMissing?"Site stats are not set up yet.":("Online now: "+ot+" (active in the last 3 minutes)\nVisited this week: "+wt+" unique visitors since Monday."); }catch(e){}
+    try{ var adSt=$("adminState"), adDot=$("adminDot"), adPill=$("adminStatsPill");
+      if(adSt) adSt.textContent=(admin===true?"Admin is online":(admin===false?"Admin is offline":"…"));
+      if(adDot) adDot.style.color=(admin===true?"#1a9e4b":(admin===false?"#c0392b":"#888"));
+      if(adPill) adPill.title=(admin===true?"The site admin currently has the site open.":(admin===false?"The site admin is not online right now.":"Checking if the admin is online…"));
+    }catch(e){}
+  }
+  async function statsHeartbeat(){
+    if(!(useServer&&sb)) return false;
+    try{
+      var vid=statsVisitorId(), now=new Date().toISOString();
+      var up=await sb.from("site_presence").upsert({visitor_id:vid, last_seen:now}, {onConflict:"visitor_id"});
+      if(up.error) throw up.error;
+      var vw=await sb.from("site_visits").upsert({visitor_id:vid, week_start:statsWeekStart(), visited_at:now}, {onConflict:"visitor_id,week_start"});
+      if(vw.error) throw vw.error;
+      try{ if(isAdmin()){ var adm=await sb.from("site_presence").upsert({visitor_id:"admin", last_seen:now}, {onConflict:"visitor_id"}); if(adm.error) throw adm.error; } }catch(e){}
+      if(Math.random()<0.08){ try{ await sb.from("site_presence").delete().lt("last_seen", new Date(Date.now()-24*3600*1000).toISOString()); }catch(e){} }
+      statsMissing=false;
+      return true;
+    }catch(e){
+      var m=String((e&&e.message)||e);
+      if(/site_presence|site_visits|schema cache|does not exist|404|relation/i.test(m)) statsMissing=true;
+      return false;
+    }
+  }
+  async function statsRefreshCounts(){
+    var cached=statsCache();
+    if(!(useServer&&sb)){
+      if(cached) statsPaint(cached.online, cached.week, (typeof cached.admin==="boolean"?cached.admin:null), "offline");
+      else{
+        try{ var t0=$("statsEl"); if(t0) t0.title="Site stats need the Supabase server (offline mode)."; }catch(e){}
+        try{ var ab0=$("aboutStats"); if(ab0) ab0.textContent="Site stats are unavailable in offline mode."; }catch(e){}
+      }
+      return;
+    }
+    try{
+      var cutoff=new Date(Date.now()-3*60*1000).toISOString();
+      var r1=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).neq("visitor_id","admin").gt("last_seen", cutoff);
+      if(r1.error) throw r1.error;
+      var r2=await sb.from("site_visits").select("visitor_id", {count:"exact", head:true}).eq("week_start", statsWeekStart());
+      if(r2.error) throw r2.error;
+      var adminOnline=null;
+      try{ var r3=await sb.from("site_presence").select("visitor_id", {count:"exact", head:true}).eq("visitor_id","admin").gt("last_seen", cutoff); if(!r3.error&&typeof r3.count==="number") adminOnline=(r3.count>0); }catch(e){}
+      var online=(typeof r1.count==="number"?r1.count:null), week=(typeof r2.count==="number"?r2.count:null);
+      if(online==null||week==null) throw new Error("site_presence stats unavailable (tables may not exist yet)");
+      statsMissing=false;
+      statsSaveCache({online:online, week:week, admin:adminOnline, at:Date.now()});
+      statsPaint(online, week, adminOnline, null);
+      try{ var sn=$("statsNote"); if(sn&&!statsMissing) sn.textContent="Shared server mode. Counts update about once a minute."; }catch(e){}
+    }catch(e){
+      var m=String((e&&e.message)||e);
+      if(/site_presence|site_visits|schema cache|does not exist|404|relation/i.test(m)){
+        statsMissing=true;
+        try{ var sn2=$("statsNote"); if(sn2) sn2.textContent="Stats tables not found - run the setup SQL below once in Supabase, then hit Refresh."; }catch(_){}
+        try{ var st=$("statsSqlText"); if(st&&!st.value) st.value=STATS_SQL; }catch(_){}
+      }
+      var c=statsCache();
+      if(c) statsPaint(c.online, c.week, (typeof c.admin==="boolean"?c.admin:null), "cached");
+      else statsPaint(null, null, null, null);
+    }
+  }
+  (function(){ var c=statsCache(); if(c) statsPaint(c.online, c.week, "cached"); })();
+  statsHeartbeat().then(function(){ statsRefreshCounts(); }).catch(function(){ statsRefreshCounts(); });
+  setInterval(function(){ statsHeartbeat(); }, 60000);
+  setInterval(function(){ statsRefreshCounts(); }, 60000);
+  try{ document.addEventListener("visibilitychange", function(){ if(!document.hidden){ statsHeartbeat(); statsRefreshCounts(); } }); }catch(e){}
 })();
 </script>
 
